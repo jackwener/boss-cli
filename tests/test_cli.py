@@ -305,8 +305,17 @@ class TestConstants:
 
     def test_exp_codes(self):
         from boss_cli.constants import EXP_CODES
-        assert len(EXP_CODES) >= 7
-        assert "3-5年" in EXP_CODES
+        assert EXP_CODES == {
+            "不限": "0",
+            "在校生": "108",
+            "应届生": "102",
+            "经验不限": "101",
+            "1年以内": "103",
+            "1-3年": "104",
+            "3-5年": "105",
+            "5-10年": "106",
+            "10年以上": "107",
+        }
 
     def test_degree_codes(self):
         from boss_cli.constants import DEGREE_CODES
@@ -787,6 +796,27 @@ class TestSearchMock:
             assert call_kwargs.kwargs.get("scale") == "305"
             assert call_kwargs.kwargs.get("stage") == "807"
             assert call_kwargs.kwargs.get("job_type") == "1901"
+
+    def test_search_forwards_experience_code(self):
+        """Verify the 1-3 years option uses the live BOSS experience code."""
+        mock_cred = MagicMock()
+        mock_cred.cookies = {"wt2": "x"}
+
+        mock_data = {"jobList": [{"jobName": "Eng", "securityId": "x"}], "hasMore": False}
+
+        with patch("boss_cli.commands._common.get_credential", return_value=mock_cred), \
+             patch("boss_cli.commands._common.BossClient") as MockClient:
+            mock_instance = MagicMock()
+            mock_instance.search_jobs.return_value = mock_data
+            mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+            mock_instance.__exit__ = MagicMock(return_value=False)
+            MockClient.return_value = mock_instance
+
+            result = runner.invoke(cli, [
+                "search", "运维工程师", "--json", "--exp", "1-3年",
+            ])
+            assert result.exit_code == 0
+            assert mock_instance.search_jobs.call_args.kwargs.get("experience") == "104"
 
     def test_export_new_filter_help(self):
         """Verify new filter options appear in export --help."""
