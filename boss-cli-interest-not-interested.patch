@@ -1,0 +1,564 @@
+diff --git a/README.md b/README.md
+index 8afe70b..505b8f4 100644
+--- a/README.md
++++ b/README.md
+@@ -108,6 +108,13 @@ boss greet <securityId> --json         # JSON result
+ boss batch-greet "golang" --city 杭州 -n 5          # Batch greet top 5
+ boss batch-greet "Python" --salary 20-30K --dry-run  # Preview only
+ 
++# ─── Interest & Feedback ──────────────────────────
++boss interest 3                        # Mark job #3 from the last search as interesting
++boss interest 3 --remove               # Remove interest
++boss not-interested 3                  # Choose a negative-feedback reason interactively
++boss not-interested 3 --reason 101     # Submit a selected reason directly
++boss not-interested 3 --reason 5 --text 薪资不合适  # Submit custom feedback
++
+ # ─── Utilities ────────────────────────────────────
+ boss cities                            # List supported cities
+ boss --version                         # Show version
+diff --git a/SKILL.md b/SKILL.md
+index ceff297..0610c56 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -107,6 +107,9 @@ Payloads live under `.data`.
+ | `boss greet <securityId>` | Greet a boss / apply | `boss greet abc123 --json` |
+ | `boss batch-greet <keyword>` | Batch greet from search | `boss batch-greet "Python" --city 杭州 -n 5` |
+ | `boss batch-greet <keyword> --dry-run` | Preview without sending | `boss batch-greet "golang" --dry-run` |
++| `boss interest <index\|securityId>` | Mark a job as interesting | `boss interest 3 -y` |
++| `boss interest <index\|securityId> --remove` | Remove interest | `boss interest 3 --remove -y` |
++| `boss not-interested <index\|securityId>` | Give negative job feedback | `boss not-interested 3 -y` |
+ 
+ ### Account
+ 
+diff --git a/boss_cli/cli.py b/boss_cli/cli.py
+index 76bba64..24e527f 100644
+--- a/boss_cli/cli.py
++++ b/boss_cli/cli.py
+@@ -7,6 +7,8 @@ Usage:
+     boss me / applied / interviews / chat
+     boss greet <securityId>
+     boss batch-greet <keyword> [-n N] [--city C] [--dry-run]
++    boss interest <index|securityId> [--remove]
++    boss not-interested <index|securityId> [--reason CODE] [--text TEXT]
+     boss cities
+ """
+ 
+@@ -60,6 +62,8 @@ cli.add_command(personal.interviews)
+ cli.add_command(social.chat_list)
+ cli.add_command(social.greet)
+ cli.add_command(social.batch_greet)
++cli.add_command(social.interest)
++cli.add_command(social.not_interested)
+ 
+ # ─── Recruiter (Boss) commands ──────────────────────────────────────
+ 
+diff --git a/boss_cli/client.py b/boss_cli/client.py
+index ee801cb..5cef5ac 100644
+--- a/boss_cli/client.py
++++ b/boss_cli/client.py
+@@ -42,7 +42,10 @@ from .constants import (
+     HEADERS,
+     INTERVIEW_DATA_URL,
+     JOB_CARD_URL,
++    JOB_INTEREST_URL,
+     JOB_DETAIL_URL,
++    JOB_NEGATIVE_FEEDBACK_REASONS_URL,
++    JOB_NEGATIVE_FEEDBACK_SAVE_URL,
+     JOB_HISTORY_URL,
+     JOB_SEARCH_URL,
+     RESUME_BASEINFO_URL,
+@@ -407,6 +410,63 @@ class BossClient:
+             params["lid"] = lid
+         return self._get(JOB_DETAIL_URL, params=params, action="职位详情")
+ 
++    def mark_interest(
++        self,
++        security_id: str,
++        encrypt_job_id: str = "",
++        expect_id: str = "",
++        lid: str = "",
++        *,
++        interested: bool = True,
++    ) -> dict[str, Any]:
++        """Mark or remove a job as interesting (感兴趣)."""
++        data: dict[str, Any] = {
++            "flag": 1 if interested else 0,
++            "tag": 4,
++            "securityId": security_id,
++        }
++        if encrypt_job_id:
++            data["jobId"] = encrypt_job_id
++        if expect_id:
++            data["expectId"] = expect_id
++        if lid:
++            data["lid"] = lid
++        return self._post(JOB_INTEREST_URL, data=data, action="标记感兴趣")
++
++    def get_negative_feedback_reasons(self, security_id: str, city: str = "") -> dict[str, Any]:
++        """Get negative-feedback reason categories for a job."""
++        params: dict[str, str] = {"scene": 4, "securityId": security_id}
++        if city:
++            params["city"] = city
++        return self._get(
++            JOB_NEGATIVE_FEEDBACK_REASONS_URL,
++            params=params,
++            action="获取不合适原因",
++        )
++
++    def save_negative_feedback(
++        self,
++        security_id: str,
++        encrypt_expect_id: str = "",
++        lid: str = "",
++        reason_code: int = 5,
++        feedback_reason: str = "",
++        scene: int = 4,
++    ) -> dict[str, Any]:
++        """Save negative feedback (不合适 / 不感兴趣)."""
++        return self._post(
++            JOB_NEGATIVE_FEEDBACK_SAVE_URL,
++            data={
++                "scene": scene,
++                "code": reason_code,
++                "feedbackReason": feedback_reason,
++                "securityId": security_id,
++                "lid": lid,
++                "encryptExpectId": encrypt_expect_id,
++            },
++            action="标记不合适",
++        )
++
+     # ── Personal Center ─────────────────────────────────────────────
+ 
+     def get_user_info(self) -> dict[str, Any]:
+diff --git a/boss_cli/commands/_common.py b/boss_cli/commands/_common.py
+index 470e491..e4a8610 100644
+--- a/boss_cli/commands/_common.py
++++ b/boss_cli/commands/_common.py
+@@ -93,6 +93,7 @@ def handle_command(
+     as_json: bool = False,
+     as_yaml: bool = False,
+     error_hint: Callable[[BossApiError], None] | None = None,
++    runner: Callable[[Credential, Callable[[BossClient], T]], T] | None = None,
+ ) -> T | None:
+     """Run a client action with structured output support.
+ 
+@@ -106,7 +107,7 @@ def handle_command(
+     the process exits.
+     """
+     try:
+-        data = run_client_action(credential, action)
++        data = (runner or run_client_action)(credential, action)
+ 
+         if as_json or as_yaml or not sys.stdout.isatty():
+             _output_structured(data, as_json=as_json, as_yaml=as_yaml)
+diff --git a/boss_cli/commands/social.py b/boss_cli/commands/social.py
+index 31df529..f1da455 100644
+--- a/boss_cli/commands/social.py
++++ b/boss_cli/commands/social.py
+@@ -12,6 +12,7 @@ from rich.table import Table
+ from ..client import resolve_city
+ from ..constants import DEGREE_CODES, EXP_CODES, SALARY_CODES
+ from ..exceptions import BossApiError
++from ..index_cache import get_job_by_index
+ from ._common import (
+     console,
+     handle_command,
+@@ -23,6 +24,37 @@ from ._common import (
+ logger = logging.getLogger(__name__)
+ 
+ 
++def _resolve_job_reference(job_ref: str) -> tuple[str, str, str, str, str]:
++    """Resolve a cached index or explicit securityId into API identifiers."""
++    job = get_job_by_index(int(job_ref)) if job_ref.isdigit() else None
++    if job:
++        city_name = job.get("cityName", "")
++        return (
++            job.get("securityId", ""),
++            job.get("encryptJobId", ""),
++            job.get("expectId", ""),
++            job.get("lid", ""),
++            resolve_city(city_name) if city_name else "",
++        )
++    return job_ref, "", "", "", ""
++
++
++def _confirm_interactive(action: str, yes: bool, payload: dict[str, str | int]) -> bool:
++    if yes:
++        return True
++    console.print("[bold]即将提交:[/bold]")
++    for key, value in payload.items():
++        console.print(f"  [dim]{key}[/dim]: {value}")
++    return bool(click.confirm(f"确定{action}吗?"))
++
++
++def _validate_feedback_args(reason_code: int, text: str) -> None:
++    if reason_code == 5 and not text:
++        raise click.UsageError("选择“其他反馈”(code=5) 时必须提供 --text")
++    if text and len(text) > 50:
++        raise click.UsageError("--text 最长 50 个字符")
++
++
+ @click.command("chat")
+ @structured_output_options
+ def chat_list(as_json: bool, as_yaml: bool) -> None:
+@@ -172,3 +204,149 @@ def batch_greet(keyword: str, city: str, count: int, salary: str | None, exp: st
+     except BossApiError as exc:
+         console.print(f"[red]❌ 搜索失败: {exc}[/red]")
+         raise SystemExit(1) from None
++
++
++@click.command()
++@click.argument("job_ref", metavar="<index|securityId>")
++@click.option("--remove", is_flag=True, help="取消感兴趣")
++@click.option("--yes", "-y", is_flag=True, help="跳过确认提示")
++@structured_output_options
++def interest(
++    job_ref: str,
++    remove: bool,
++    yes: bool,
++    as_json: bool,
++    as_yaml: bool,
++) -> None:
++    """标记职位为感兴趣；搜索后可使用编号 (例: boss interest 3)"""
++    cred = require_auth()
++    security_id, encrypt_job_id, expect_id, lid, _ = _resolve_job_reference(job_ref)
++    if not security_id:
++        console.print("[red]❌ 缺少 securityId[/red]")
++        raise SystemExit(1)
++
++    payload = {
++        "securityId": security_id,
++        "jobId": encrypt_job_id or "-",
++        "expectId": expect_id or "-",
++        "lid": lid or "-",
++        "flag": 0 if remove else 1,
++    }
++    if not _confirm_interactive("取消感兴趣" if remove else "标记感兴趣", yes, payload):
++        console.print("[dim]已取消[/dim]")
++        return
++
++    def _action(client):
++        return client.mark_interest(
++            security_id=security_id,
++            encrypt_job_id=encrypt_job_id,
++            expect_id=expect_id,
++            lid=lid,
++            interested=not remove,
++        )
++
++    def _render(data: dict) -> None:
++        console.print("[green]✅ 已取消感兴趣[/green]" if remove else "[green]✅ 已标记感兴趣[/green]")
++        if data:
++            click.echo(json.dumps(data, indent=2, ensure_ascii=False))
++
++    handle_command(cred, action=_action, render=_render, as_json=as_json, as_yaml=as_yaml)
++
++
++@click.command("not-interested")
++@click.argument("job_ref", metavar="<index|securityId>")
++@click.option("--reason", type=int, help="不合适原因 code (5 表示其他反馈)")
++@click.option("--text", help="其他反馈内容，最长 50 个字符")
++@click.option("--yes", "-y", is_flag=True, help="跳过确认提示")
++@structured_output_options
++def not_interested(
++    job_ref: str,
++    reason: int | None,
++    text: str | None,
++    yes: bool,
++    as_json: bool,
++    as_yaml: bool,
++) -> None:
++    """标记职位为不合适/不感兴趣；搜索后可使用编号"""
++    cred = require_auth()
++    if reason is not None:
++        _validate_feedback_args(reason, text or "")
++
++    security_id, _, encrypt_expect_id, lid, city = _resolve_job_reference(job_ref)
++    if not security_id:
++        console.print("[red]❌ 缺少 securityId[/red]")
++        raise SystemExit(1)
++
++    selected_reason = reason
++    if selected_reason is None:
++        def _action(client):
++            return client.get_negative_feedback_reasons(
++                security_id=security_id,
++                city=city,
++            )
++
++        try:
++            reason_data = run_client_action(
++                cred,
++                _action,
++            )
++        except BossApiError as exc:
++            console.print(f"[red]❌ 获取原因失败: {exc}[/red]")
++            raise SystemExit(1) from None
++
++        options: list[dict] = []
++        for item in reason_data.get("result", []):
++            if item.get("code") == 5:
++                continue
++            content = (item.get("text") or {}).get("content", str(item.get("code")))
++            options.append({"code": int(item.get("code")), "content": content})
++
++        if not options:
++            console.print("[yellow]未获取到可选原因，请使用 --reason 或 --text[/yellow]")
++            raise SystemExit(1)
++
++        table = Table(title="请选择不合适原因")
++        table.add_column("#", style="dim", width=3)
++        table.add_column("原因", style="cyan")
++        for index, option in enumerate(options, 1):
++            table.add_row(str(index), option["content"])
++        console.print(table)
++
++        choice = click.prompt("输入编号", type=click.IntRange(1, len(options)))
++        selected_reason = options[choice - 1]["code"]
++
++    _validate_feedback_args(selected_reason, text or "")
++
++    payload = {
++        "securityId": security_id,
++        "lid": lid or "-",
++        "encryptExpectId": encrypt_expect_id or "-",
++        "code": selected_reason,
++        "feedbackReason": text or ("-" if selected_reason != 5 else ""),
++    }
++    if not _confirm_interactive("标记不合适", yes, payload):
++        console.print("[dim]已取消[/dim]")
++        return
++
++    def save_action(client):
++        return client.save_negative_feedback(
++            security_id=security_id,
++            encrypt_expect_id=encrypt_expect_id,
++            lid=lid,
++            reason_code=selected_reason,
++            feedback_reason=text or "",
++        )
++
++    def _render(data: dict) -> None:
++        console.print("[green]✅ 已标记为不合适[/green]")
++        if data:
++            click.echo(json.dumps(data, indent=2, ensure_ascii=False))
++
++    handle_command(
++        cred,
++        action=save_action,
++        render=_render,
++        as_json=as_json,
++        as_yaml=as_yaml,
++        runner=run_client_action,
++    )
+diff --git a/boss_cli/constants.py b/boss_cli/constants.py
+index 4100d5c..61bc0e1 100644
+--- a/boss_cli/constants.py
++++ b/boss_cli/constants.py
+@@ -27,6 +27,9 @@ JOB_SEARCH_URL = "/wapi/zpgeek/search/joblist.json"
+ JOB_CARD_URL = "/wapi/zpgeek/job/card.json"
+ JOB_DETAIL_URL = "/wapi/zpgeek/job/detail.json"
+ JOB_HISTORY_URL = "/wapi/zpgeek/history/joblist.json"
++JOB_INTEREST_URL = "/wapi/zprelation/geekTag/job/interest"
++JOB_NEGATIVE_FEEDBACK_REASONS_URL = "/wapi/zpgeek/negativefeedback/reasons.json"
++JOB_NEGATIVE_FEEDBACK_SAVE_URL = "/wapi/zpgeek/negativefeedback/save.json"
+ 
+ # ── Personal Center API ─────────────────────────────────────────────
+ USER_INFO_URL = "/wapi/zpuser/wap/getUserInfo.json"
+diff --git a/boss_cli/index_cache.py b/boss_cli/index_cache.py
+index ad6a1fb..03cd960 100644
+--- a/boss_cli/index_cache.py
++++ b/boss_cli/index_cache.py
+@@ -24,7 +24,7 @@ def save_index(jobs: list[dict[str, Any]], source: str = "search") -> None:
+     """Persist an ordered list of jobs for short-index navigation.
+ 
+     Each entry stores the minimum metadata needed for `show` and `detail`:
+-    securityId, jobName, brandName, salaryDesc, lid.
++    securityId, encryptJobId, expectId, jobName, brandName, salaryDesc, lid.
+     """
+     if not jobs:
+         return
+@@ -35,6 +35,8 @@ def save_index(jobs: list[dict[str, Any]], source: str = "search") -> None:
+     for job in jobs:
+         entry = {
+             "securityId": job.get("securityId", ""),
++            "encryptJobId": job.get("encryptJobId", job.get("jobId", "")),
++            "expectId": job.get("expectId", job.get("encryptExpectId", "")),
+             "jobName": job.get("jobName", ""),
+             "brandName": job.get("brandName", ""),
+             "salaryDesc": job.get("salaryDesc", ""),
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index a9edd94..a14bff0 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -48,7 +48,7 @@ class TestCommandHelp:
+         "login", "logout", "status", "me",
+         "search", "recommend", "cities", "detail", "show", "export", "history",
+         "applied", "interviews",
+-        "chat", "greet", "batch-greet",
++        "chat", "greet", "batch-greet", "interest", "not-interested",
+     ])
+     def test_help(self, cmd: str):
+         result = runner.invoke(cli, [cmd, "--help"])
+@@ -77,6 +77,21 @@ class TestCommandHelp:
+         assert "--json" in result.output
+         assert "--yaml" in result.output
+ 
++    def test_interest_has_options(self):
++        result = runner.invoke(cli, ["interest", "--help"])
++        assert "--remove" in result.output
++        assert "--yes" in result.output or "-y" in result.output
++        assert "--json" in result.output
++        assert "--yaml" in result.output
++
++    def test_not_interested_has_options(self):
++        result = runner.invoke(cli, ["not-interested", "--help"])
++        assert "--reason" in result.output
++        assert "--text" in result.output
++        assert "--yes" in result.output or "-y" in result.output
++        assert "--json" in result.output
++        assert "--yaml" in result.output
++
+     def test_login_has_cookie_source(self):
+         result = runner.invoke(cli, ["login", "--help"])
+         assert "--cookie-source" in result.output
+@@ -951,3 +966,138 @@ class TestCommandFailures:
+             assert result.exit_code == 0
+             assert "1/1" in result.output
+             clear_credential.assert_not_called()
++
++
++class TestInterestCommands:
++    """Test interest and negative feedback commands with mocked client."""
++
++    def _mock_auth(self):
++        cred = MagicMock()
++        cred.cookies = {"__zp_stoken__": "s", "wt2": "1", "wbg": "2", "zp_at": "3"}
++        return cred
++
++    def test_mark_interest_by_security_id(self):
++        cred = self._mock_auth()
++        with patch("boss_cli.commands._common.get_credential", return_value=cred), \
++             patch("boss_cli.commands._common.BossClient") as MockClient:
++            mock_instance = MagicMock()
++            mock_instance.mark_interest.return_value = {"result": True}
++            mock_instance.__enter__ = MagicMock(return_value=mock_instance)
++            mock_instance.__exit__ = MagicMock(return_value=False)
++            MockClient.return_value = mock_instance
++
++            result = runner.invoke(cli, ["interest", "sec-1", "-y"])
++            assert result.exit_code == 0, result.output
++            mock_instance.mark_interest.assert_called_once_with(
++                security_id="sec-1",
++                encrypt_job_id="",
++                expect_id="",
++                lid="",
++                interested=True,
++            )
++
++    def test_remove_interest_by_cached_index(self):
++        cred = self._mock_auth()
++        job = {
++            "securityId": "sec-2",
++            "encryptJobId": "job-2",
++            "expectId": "expect-2",
++            "lid": "lid-2",
++        }
++        with patch("boss_cli.commands._common.get_credential", return_value=cred), \
++             patch("boss_cli.commands.social.get_job_by_index", return_value=job), \
++             patch("boss_cli.commands._common.BossClient") as MockClient:
++            mock_instance = MagicMock()
++            mock_instance.mark_interest.return_value = {"result": True}
++            mock_instance.__enter__ = MagicMock(return_value=mock_instance)
++            mock_instance.__exit__ = MagicMock(return_value=False)
++            MockClient.return_value = mock_instance
++
++            result = runner.invoke(cli, ["interest", "1", "--remove", "-y"])
++            assert result.exit_code == 0, result.output
++            mock_instance.mark_interest.assert_called_once_with(
++                security_id="sec-2",
++                encrypt_job_id="job-2",
++                expect_id="expect-2",
++                lid="lid-2",
++                interested=False,
++            )
++
++    def test_not_interested_other_feedback_requires_text(self):
++        cred = self._mock_auth()
++        with patch("boss_cli.commands._common.get_credential", return_value=cred):
++            result = runner.invoke(cli, ["not-interested", "sec-3", "--reason", "5"])
++            assert result.exit_code != 0
++            assert "必须提供 --text" in result.output
++
++    def test_not_interested_submits_selected_reason(self):
++        cred = self._mock_auth()
++        reasons = {"result": [{"code": 101, "text": {"content": "薪资不合适"}}]}
++        with patch("boss_cli.commands._common.get_credential", return_value=cred), \
++             patch("boss_cli.commands.social.get_job_by_index", return_value={
++                 "securityId": "sec-4", "expectId": "expect-4", "lid": "lid-4", "cityName": "成都"
++             }), \
++             patch("boss_cli.commands.social.run_client_action", side_effect=[
++                 reasons, {"result": True}
++             ]) as run_action, \
++             patch("boss_cli.commands.social.handle_command", return_value={"result": True}) as handle, \
++             patch("click.prompt", return_value=1), \
++             patch("click.confirm", return_value=True):
++            result = runner.invoke(cli, ["not-interested", "1"])
++            assert result.exit_code == 0, result.output
++            assert run_action.call_count == 1
++            reason_client = MagicMock()
++            run_action.call_args_list[0].args[1](reason_client)
++            reason_client.get_negative_feedback_reasons.assert_called_once_with(
++                security_id="sec-4",
++                city="101270100",
++            )
++            client = MagicMock()
++            handle.call_args.kwargs["action"](client)
++            client.save_negative_feedback.assert_called_once_with(
++                security_id="sec-4",
++                encrypt_expect_id="expect-4",
++                lid="lid-4",
++                reason_code=101,
++                feedback_reason="",
++            )
++
++    def test_mark_interest_request_payload(self):
++        from boss_cli.client import BossClient
++        from boss_cli.constants import JOB_INTEREST_URL
++
++        client = BossClient()
++        with patch.object(client, "_post") as post:
++            client.mark_interest("sec", "job", "expect", "lid")
++            post.assert_called_once_with(
++                JOB_INTEREST_URL,
++                data={
++                    "flag": 1,
++                    "tag": 4,
++                    "securityId": "sec",
++                    "jobId": "job",
++                    "expectId": "expect",
++                    "lid": "lid",
++                },
++                action="标记感兴趣",
++            )
++
++    def test_save_negative_feedback_request_payload(self):
++        from boss_cli.client import BossClient
++        from boss_cli.constants import JOB_NEGATIVE_FEEDBACK_SAVE_URL
++
++        client = BossClient()
++        with patch.object(client, "_post") as post:
++            client.save_negative_feedback("sec", "expect", "lid", 101, "薪资")
++            post.assert_called_once_with(
++                JOB_NEGATIVE_FEEDBACK_SAVE_URL,
++                data={
++                    "scene": 4,
++                    "code": 101,
++                    "feedbackReason": "薪资",
++                    "securityId": "sec",
++                    "lid": "lid",
++                    "encryptExpectId": "expect",
++                },
++                action="标记不合适",
++            )
