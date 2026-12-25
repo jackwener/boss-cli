@@ -48,7 +48,7 @@ class TestCommandHelp:
         "login", "logout", "status", "me",
         "search", "recommend", "cities", "detail", "show", "export", "history",
         "applied", "interviews",
-        "chat", "greet", "batch-greet",
+        "chat", "greet", "batch-greet", "interest", "not-interested",
     ])
     def test_help(self, cmd: str):
         result = runner.invoke(cli, [cmd, "--help"])
@@ -74,6 +74,21 @@ class TestCommandHelp:
 
     def test_greet_has_output_options(self):
         result = runner.invoke(cli, ["greet", "--help"])
+        assert "--json" in result.output
+        assert "--yaml" in result.output
+
+    def test_interest_has_options(self):
+        result = runner.invoke(cli, ["interest", "--help"])
+        assert "--remove" in result.output
+        assert "--yes" in result.output or "-y" in result.output
+        assert "--json" in result.output
+        assert "--yaml" in result.output
+
+    def test_not_interested_has_options(self):
+        result = runner.invoke(cli, ["not-interested", "--help"])
+        assert "--reason" in result.output
+        assert "--text" in result.output
+        assert "--yes" in result.output or "-y" in result.output
         assert "--json" in result.output
         assert "--yaml" in result.output
 
@@ -951,3 +966,138 @@ class TestCommandFailures:
             assert result.exit_code == 0
             assert "1/1" in result.output
             clear_credential.assert_not_called()
+
+
+class TestInterestCommands:
+    """Test interest and negative feedback commands with mocked client."""
+
+    def _mock_auth(self):
+        cred = MagicMock()
+        cred.cookies = {"__zp_stoken__": "s", "wt2": "1", "wbg": "2", "zp_at": "3"}
+        return cred
+
+    def test_mark_interest_by_security_id(self):
+        cred = self._mock_auth()
+        with patch("boss_cli.commands._common.get_credential", return_value=cred), \
+             patch("boss_cli.commands._common.BossClient") as MockClient:
+            mock_instance = MagicMock()
+            mock_instance.mark_interest.return_value = {"result": True}
+            mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+            mock_instance.__exit__ = MagicMock(return_value=False)
+            MockClient.return_value = mock_instance
+
+            result = runner.invoke(cli, ["interest", "sec-1", "-y"])
+            assert result.exit_code == 0, result.output
+            mock_instance.mark_interest.assert_called_once_with(
+                security_id="sec-1",
+                encrypt_job_id="",
+                expect_id="",
+                lid="",
+                interested=True,
+            )
+
+    def test_remove_interest_by_cached_index(self):
+        cred = self._mock_auth()
+        job = {
+            "securityId": "sec-2",
+            "encryptJobId": "job-2",
+            "expectId": "expect-2",
+            "lid": "lid-2",
+        }
+        with patch("boss_cli.commands._common.get_credential", return_value=cred), \
+             patch("boss_cli.commands.social.get_job_by_index", return_value=job), \
+             patch("boss_cli.commands._common.BossClient") as MockClient:
+            mock_instance = MagicMock()
+            mock_instance.mark_interest.return_value = {"result": True}
+            mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+            mock_instance.__exit__ = MagicMock(return_value=False)
+            MockClient.return_value = mock_instance
+
+            result = runner.invoke(cli, ["interest", "1", "--remove", "-y"])
+            assert result.exit_code == 0, result.output
+            mock_instance.mark_interest.assert_called_once_with(
+                security_id="sec-2",
+                encrypt_job_id="job-2",
+                expect_id="expect-2",
+                lid="lid-2",
+                interested=False,
+            )
+
+    def test_not_interested_other_feedback_requires_text(self):
+        cred = self._mock_auth()
+        with patch("boss_cli.commands._common.get_credential", return_value=cred):
+            result = runner.invoke(cli, ["not-interested", "sec-3", "--reason", "5"])
+            assert result.exit_code != 0
+            assert "必须提供 --text" in result.output
+
+    def test_not_interested_submits_selected_reason(self):
+        cred = self._mock_auth()
+        reasons = {"result": [{"code": 101, "text": {"content": "薪资不合适"}}]}
+        with patch("boss_cli.commands._common.get_credential", return_value=cred), \
+             patch("boss_cli.commands.social.get_job_by_index", return_value={
+                 "securityId": "sec-4", "expectId": "expect-4", "lid": "lid-4", "cityName": "成都"
+             }), \
+             patch("boss_cli.commands.social.run_client_action", side_effect=[
+                 reasons, {"result": True}
+             ]) as run_action, \
+             patch("boss_cli.commands.social.handle_command", return_value={"result": True}) as handle, \
+             patch("click.prompt", return_value=1), \
+             patch("click.confirm", return_value=True):
+            result = runner.invoke(cli, ["not-interested", "1"])
+            assert result.exit_code == 0, result.output
+            assert run_action.call_count == 1
+            reason_client = MagicMock()
+            run_action.call_args_list[0].args[1](reason_client)
+            reason_client.get_negative_feedback_reasons.assert_called_once_with(
+                security_id="sec-4",
+                city="101270100",
+            )
+            client = MagicMock()
+            handle.call_args.kwargs["action"](client)
+            client.save_negative_feedback.assert_called_once_with(
+                security_id="sec-4",
+                encrypt_expect_id="expect-4",
+                lid="lid-4",
+                reason_code=101,
+                feedback_reason="",
+            )
+
+    def test_mark_interest_request_payload(self):
+        from boss_cli.client import BossClient
+        from boss_cli.constants import JOB_INTEREST_URL
+
+        client = BossClient()
+        with patch.object(client, "_post") as post:
+            client.mark_interest("sec", "job", "expect", "lid")
+            post.assert_called_once_with(
+                JOB_INTEREST_URL,
+                data={
+                    "flag": 1,
+                    "tag": 4,
+                    "securityId": "sec",
+                    "jobId": "job",
+                    "expectId": "expect",
+                    "lid": "lid",
+                },
+                action="标记感兴趣",
+            )
+
+    def test_save_negative_feedback_request_payload(self):
+        from boss_cli.client import BossClient
+        from boss_cli.constants import JOB_NEGATIVE_FEEDBACK_SAVE_URL
+
+        client = BossClient()
+        with patch.object(client, "_post") as post:
+            client.save_negative_feedback("sec", "expect", "lid", 101, "薪资")
+            post.assert_called_once_with(
+                JOB_NEGATIVE_FEEDBACK_SAVE_URL,
+                data={
+                    "scene": 4,
+                    "code": 101,
+                    "feedbackReason": "薪资",
+                    "securityId": "sec",
+                    "lid": "lid",
+                    "encryptExpectId": "expect",
+                },
+                action="标记不合适",
+            )
