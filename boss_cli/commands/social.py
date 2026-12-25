@@ -12,6 +12,7 @@ from rich.table import Table
 from ..client import resolve_city
 from ..constants import DEGREE_CODES, EXP_CODES, SALARY_CODES
 from ..exceptions import BossApiError
+from ..index_cache import get_job_by_index
 from ._common import (
     console,
     handle_command,
@@ -21,6 +22,37 @@ from ._common import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_job_reference(job_ref: str) -> tuple[str, str, str, str, str]:
+    """Resolve a cached index or explicit securityId into API identifiers."""
+    job = get_job_by_index(int(job_ref)) if job_ref.isdigit() else None
+    if job:
+        city_name = job.get("cityName", "")
+        return (
+            job.get("securityId", ""),
+            job.get("encryptJobId", ""),
+            job.get("expectId", ""),
+            job.get("lid", ""),
+            resolve_city(city_name) if city_name else "",
+        )
+    return job_ref, "", "", "", ""
+
+
+def _confirm_interactive(action: str, yes: bool, payload: dict[str, str | int]) -> bool:
+    if yes:
+        return True
+    console.print("[bold]即将提交:[/bold]")
+    for key, value in payload.items():
+        console.print(f"  [dim]{key}[/dim]: {value}")
+    return bool(click.confirm(f"确定{action}吗?"))
+
+
+def _validate_feedback_args(reason_code: int, text: str) -> None:
+    if reason_code == 5 and not text:
+        raise click.UsageError("选择“其他反馈”(code=5) 时必须提供 --text")
+    if text and len(text) > 50:
+        raise click.UsageError("--text 最长 50 个字符")
 
 
 @click.command("chat")
@@ -172,3 +204,149 @@ def batch_greet(keyword: str, city: str, count: int, salary: str | None, exp: st
     except BossApiError as exc:
         console.print(f"[red]❌ 搜索失败: {exc}[/red]")
         raise SystemExit(1) from None
+
+
+@click.command()
+@click.argument("job_ref", metavar="<index|securityId>")
+@click.option("--remove", is_flag=True, help="取消感兴趣")
+@click.option("--yes", "-y", is_flag=True, help="跳过确认提示")
+@structured_output_options
+def interest(
+    job_ref: str,
+    remove: bool,
+    yes: bool,
+    as_json: bool,
+    as_yaml: bool,
+) -> None:
+    """标记职位为感兴趣；搜索后可使用编号 (例: boss interest 3)"""
+    cred = require_auth()
+    security_id, encrypt_job_id, expect_id, lid, _ = _resolve_job_reference(job_ref)
+    if not security_id:
+        console.print("[red]❌ 缺少 securityId[/red]")
+        raise SystemExit(1)
+
+    payload = {
+        "securityId": security_id,
+        "jobId": encrypt_job_id or "-",
+        "expectId": expect_id or "-",
+        "lid": lid or "-",
+        "flag": 0 if remove else 1,
+    }
+    if not _confirm_interactive("取消感兴趣" if remove else "标记感兴趣", yes, payload):
+        console.print("[dim]已取消[/dim]")
+        return
+
+    def _action(client):
+        return client.mark_interest(
+            security_id=security_id,
+            encrypt_job_id=encrypt_job_id,
+            expect_id=expect_id,
+            lid=lid,
+            interested=not remove,
+        )
+
+    def _render(data: dict) -> None:
+        console.print("[green]✅ 已取消感兴趣[/green]" if remove else "[green]✅ 已标记感兴趣[/green]")
+        if data:
+            click.echo(json.dumps(data, indent=2, ensure_ascii=False))
+
+    handle_command(cred, action=_action, render=_render, as_json=as_json, as_yaml=as_yaml)
+
+
+@click.command("not-interested")
+@click.argument("job_ref", metavar="<index|securityId>")
+@click.option("--reason", type=int, help="不合适原因 code (5 表示其他反馈)")
+@click.option("--text", help="其他反馈内容，最长 50 个字符")
+@click.option("--yes", "-y", is_flag=True, help="跳过确认提示")
+@structured_output_options
+def not_interested(
+    job_ref: str,
+    reason: int | None,
+    text: str | None,
+    yes: bool,
+    as_json: bool,
+    as_yaml: bool,
+) -> None:
+    """标记职位为不合适/不感兴趣；搜索后可使用编号"""
+    cred = require_auth()
+    if reason is not None:
+        _validate_feedback_args(reason, text or "")
+
+    security_id, _, encrypt_expect_id, lid, city = _resolve_job_reference(job_ref)
+    if not security_id:
+        console.print("[red]❌ 缺少 securityId[/red]")
+        raise SystemExit(1)
+
+    selected_reason = reason
+    if selected_reason is None:
+        def _action(client):
+            return client.get_negative_feedback_reasons(
+                security_id=security_id,
+                city=city,
+            )
+
+        try:
+            reason_data = run_client_action(
+                cred,
+                _action,
+            )
+        except BossApiError as exc:
+            console.print(f"[red]❌ 获取原因失败: {exc}[/red]")
+            raise SystemExit(1) from None
+
+        options: list[dict] = []
+        for item in reason_data.get("result", []):
+            if item.get("code") == 5:
+                continue
+            content = (item.get("text") or {}).get("content", str(item.get("code")))
+            options.append({"code": int(item.get("code")), "content": content})
+
+        if not options:
+            console.print("[yellow]未获取到可选原因，请使用 --reason 或 --text[/yellow]")
+            raise SystemExit(1)
+
+        table = Table(title="请选择不合适原因")
+        table.add_column("#", style="dim", width=3)
+        table.add_column("原因", style="cyan")
+        for index, option in enumerate(options, 1):
+            table.add_row(str(index), option["content"])
+        console.print(table)
+
+        choice = click.prompt("输入编号", type=click.IntRange(1, len(options)))
+        selected_reason = options[choice - 1]["code"]
+
+    _validate_feedback_args(selected_reason, text or "")
+
+    payload = {
+        "securityId": security_id,
+        "lid": lid or "-",
+        "encryptExpectId": encrypt_expect_id or "-",
+        "code": selected_reason,
+        "feedbackReason": text or ("-" if selected_reason != 5 else ""),
+    }
+    if not _confirm_interactive("标记不合适", yes, payload):
+        console.print("[dim]已取消[/dim]")
+        return
+
+    def save_action(client):
+        return client.save_negative_feedback(
+            security_id=security_id,
+            encrypt_expect_id=encrypt_expect_id,
+            lid=lid,
+            reason_code=selected_reason,
+            feedback_reason=text or "",
+        )
+
+    def _render(data: dict) -> None:
+        console.print("[green]✅ 已标记为不合适[/green]")
+        if data:
+            click.echo(json.dumps(data, indent=2, ensure_ascii=False))
+
+    handle_command(
+        cred,
+        action=save_action,
+        render=_render,
+        as_json=as_json,
+        as_yaml=as_yaml,
+        runner=run_client_action,
+    )

@@ -7,6 +7,8 @@ Usage:
     boss me / applied / interviews / chat
     boss greet <securityId>
     boss batch-greet <keyword> [-n N] [--city C] [--dry-run]
+    boss interest <index|securityId> [--remove]
+    boss not-interested <index|securityId> [--reason CODE] [--text TEXT]
     boss cities
 """
 
@@ -60,6 +62,8 @@ cli.add_command(personal.interviews)
 cli.add_command(social.chat_list)
 cli.add_command(social.greet)
 cli.add_command(social.batch_greet)
+cli.add_command(social.interest)
+cli.add_command(social.not_interested)
 
 # ─── Recruiter (Boss) commands ──────────────────────────────────────
 

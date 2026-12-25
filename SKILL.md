@@ -107,6 +107,9 @@ Payloads live under `.data`.
 | `boss greet <securityId>` | Greet a boss / apply | `boss greet abc123 --json` |
 | `boss batch-greet <keyword>` | Batch greet from search | `boss batch-greet "Python" --city 杭州 -n 5` |
 | `boss batch-greet <keyword> --dry-run` | Preview without sending | `boss batch-greet "golang" --dry-run` |
+| `boss interest <index\|securityId>` | Mark a job as interesting | `boss interest 3 -y` |
+| `boss interest <index\|securityId> --remove` | Remove interest | `boss interest 3 --remove -y` |
+| `boss not-interested <index\|securityId>` | Give negative job feedback | `boss not-interested 3 -y` |
 
 ### Account
 

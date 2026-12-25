@@ -42,7 +42,10 @@ from .constants import (
     HEADERS,
     INTERVIEW_DATA_URL,
     JOB_CARD_URL,
+    JOB_INTEREST_URL,
     JOB_DETAIL_URL,
+    JOB_NEGATIVE_FEEDBACK_REASONS_URL,
+    JOB_NEGATIVE_FEEDBACK_SAVE_URL,
     JOB_HISTORY_URL,
     JOB_SEARCH_URL,
     RESUME_BASEINFO_URL,
@@ -406,6 +409,63 @@ class BossClient:
         if lid:
             params["lid"] = lid
         return self._get(JOB_DETAIL_URL, params=params, action="职位详情")
+
+    def mark_interest(
+        self,
+        security_id: str,
+        encrypt_job_id: str = "",
+        expect_id: str = "",
+        lid: str = "",
+        *,
+        interested: bool = True,
+    ) -> dict[str, Any]:
+        """Mark or remove a job as interesting (感兴趣)."""
+        data: dict[str, Any] = {
+            "flag": 1 if interested else 0,
+            "tag": 4,
+            "securityId": security_id,
+        }
+        if encrypt_job_id:
+            data["jobId"] = encrypt_job_id
+        if expect_id:
+            data["expectId"] = expect_id
+        if lid:
+            data["lid"] = lid
+        return self._post(JOB_INTEREST_URL, data=data, action="标记感兴趣")
+
+    def get_negative_feedback_reasons(self, security_id: str, city: str = "") -> dict[str, Any]:
+        """Get negative-feedback reason categories for a job."""
+        params: dict[str, str] = {"scene": 4, "securityId": security_id}
+        if city:
+            params["city"] = city
+        return self._get(
+            JOB_NEGATIVE_FEEDBACK_REASONS_URL,
+            params=params,
+            action="获取不合适原因",
+        )
+
+    def save_negative_feedback(
+        self,
+        security_id: str,
+        encrypt_expect_id: str = "",
+        lid: str = "",
+        reason_code: int = 5,
+        feedback_reason: str = "",
+        scene: int = 4,
+    ) -> dict[str, Any]:
+        """Save negative feedback (不合适 / 不感兴趣)."""
+        return self._post(
+            JOB_NEGATIVE_FEEDBACK_SAVE_URL,
+            data={
+                "scene": scene,
+                "code": reason_code,
+                "feedbackReason": feedback_reason,
+                "securityId": security_id,
+                "lid": lid,
+                "encryptExpectId": encrypt_expect_id,
+            },
+            action="标记不合适",
+        )
 
     # ── Personal Center ─────────────────────────────────────────────
 

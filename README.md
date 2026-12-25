@@ -108,6 +108,13 @@ boss greet <securityId> --json         # JSON result
 boss batch-greet "golang" --city 杭州 -n 5          # Batch greet top 5
 boss batch-greet "Python" --salary 20-30K --dry-run  # Preview only
 
+# ─── Interest & Feedback ──────────────────────────
+boss interest 3                        # Mark job #3 from the last search as interesting
+boss interest 3 --remove               # Remove interest
+boss not-interested 3                  # Choose a negative-feedback reason interactively
+boss not-interested 3 --reason 101     # Submit a selected reason directly
+boss not-interested 3 --reason 5 --text 薪资不合适  # Submit custom feedback
+
 # ─── Utilities ────────────────────────────────────
 boss cities                            # List supported cities
 boss --version                         # Show version
