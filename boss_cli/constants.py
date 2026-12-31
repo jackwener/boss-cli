@@ -27,6 +27,9 @@ JOB_SEARCH_URL = "/wapi/zpgeek/search/joblist.json"
 JOB_CARD_URL = "/wapi/zpgeek/job/card.json"
 JOB_DETAIL_URL = "/wapi/zpgeek/job/detail.json"
 JOB_HISTORY_URL = "/wapi/zpgeek/history/joblist.json"
+JOB_INTEREST_URL = "/wapi/zprelation/geekTag/job/interest"
+JOB_NEGATIVE_FEEDBACK_REASONS_URL = "/wapi/zpgeek/negativefeedback/reasons.json"
+JOB_NEGATIVE_FEEDBACK_SAVE_URL = "/wapi/zpgeek/negativefeedback/save.json"
 
 # ── Personal Center API ─────────────────────────────────────────────
 USER_INFO_URL = "/wapi/zpuser/wap/getUserInfo.json"

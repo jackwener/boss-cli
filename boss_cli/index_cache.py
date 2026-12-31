@@ -24,7 +24,7 @@ def save_index(jobs: list[dict[str, Any]], source: str = "search") -> None:
     """Persist an ordered list of jobs for short-index navigation.
 
     Each entry stores the minimum metadata needed for `show` and `detail`:
-    securityId, jobName, brandName, salaryDesc, lid.
+    securityId, encryptJobId, expectId, jobName, brandName, salaryDesc, lid.
     """
     if not jobs:
         return
@@ -35,6 +35,8 @@ def save_index(jobs: list[dict[str, Any]], source: str = "search") -> None:
     for job in jobs:
         entry = {
             "securityId": job.get("securityId", ""),
+            "encryptJobId": job.get("encryptJobId", job.get("jobId", "")),
+            "expectId": job.get("expectId", job.get("encryptExpectId", "")),
             "jobName": job.get("jobName", ""),
             "brandName": job.get("brandName", ""),
             "salaryDesc": job.get("salaryDesc", ""),

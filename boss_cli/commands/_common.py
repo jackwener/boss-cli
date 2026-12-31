@@ -93,6 +93,7 @@ def handle_command(
     as_json: bool = False,
     as_yaml: bool = False,
     error_hint: Callable[[BossApiError], None] | None = None,
+    runner: Callable[[Credential, Callable[[BossClient], T]], T] | None = None,
 ) -> T | None:
     """Run a client action with structured output support.
 
@@ -106,7 +107,7 @@ def handle_command(
     the process exits.
     """
     try:
-        data = run_client_action(credential, action)
+        data = (runner or run_client_action)(credential, action)
 
         if as_json or as_yaml or not sys.stdout.isatty():
             _output_structured(data, as_json=as_json, as_yaml=as_yaml)
